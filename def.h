@@ -769,6 +769,9 @@ int		 globalwdtoggle(int, int);
 int		 global_search(int, int);
 int		 compile(int, int);
 
+/* git.c */
+int		 git_blame_line(int, int);
+
 /* bell.c */
 void		 bellinit(void);
 int		 toggleaudiblebell(int, int);

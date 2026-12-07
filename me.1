@@ -639,6 +639,11 @@ paragraphs.
 Paragraphs are delimited by <NL><NL> or <NL><TAB> or <NL><SPACE>.
 .It Ic forward-word
 Move the cursor forward by the specified number of words.
+.It Ic git-blame-line
+Display the author, commit, date, and commit summary for the current line
+in the echo area.
+The current buffer contents are annotated, so unsaved or newly inserted
+lines are reported as uncommitted.
 .It Ic global-search
 Prompt for a pattern and search for it in all files under the project
 root: the nearest ancestor directory containing a

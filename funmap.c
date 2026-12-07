@@ -126,6 +126,7 @@ static struct funmap functnames[] = {
 	{bindtokey, "global-set-key", 2},
 	{unbindtokey, "global-unset-key", 1},
 	{globalwdtoggle, "global-wd-mode", 0},
+	{git_blame_line, "git-blame-line", 0},
 	{gotoline, "goto-line", 1},
 	{help_help, "help-help", 0},
 	{indent, "indent-current-line", 0},
