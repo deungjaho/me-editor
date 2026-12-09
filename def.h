@@ -16,6 +16,8 @@
 /*
  * We open with Mg portable things.
  */
+#include <signal.h>
+
 #include "config.h"
 
 #include	"chrdef.h"
