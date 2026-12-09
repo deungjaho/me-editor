@@ -13,6 +13,7 @@
 
 #include <sys/queue.h>
 #include <ctype.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>

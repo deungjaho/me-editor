@@ -547,6 +547,9 @@ fi
 cat << EOF >> Makefile
 PREFIX ?=	$prefix
 MANDIR ?=	\${PREFIX}/share/man
+DATADIR ?=	\${PREFIX}/share
+
+CFLAGS +=	-DME_SYNTAX_PREFIX='"\$(PREFIX)"'
 
 PROG =	$prog
 OBJS =	autoexec.o basic.o bell.o buffer.o cinfo.o dir.o display.o \\
@@ -589,8 +592,10 @@ all: \${PROG}
 install:
 	install -d \${DESTDIR}\${PREFIX}/bin
 	install -d \${DESTDIR}\${MANDIR}/man1
+	install -d \${DESTDIR}\${DATADIR}/me/syntax
 	install -c -s -m 755 \${PROG} \${DESTDIR}\${PREFIX}/bin
 	install -c -m 644 me.1 \${DESTDIR}\${MANDIR}/man1/\${PROG}.1
+	install -c -m 644 syntax/*.syntax \${DESTDIR}\${DATADIR}/me/syntax/
 
 test:
 	echo "No tests"
