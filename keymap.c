@@ -126,7 +126,7 @@ static PF cXcB[] = {
 	dired,			/* ^D — same as C-x d */
 	rescan,			/* ^E */
 	filevisit,		/* ^F */
-	ctrlg			/* ^G */
+	gotoline		/* ^G */
 };
 
 static PF cXcJ[] = {
