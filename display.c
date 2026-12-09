@@ -1277,25 +1277,62 @@ uline(int row, struct video *vvp, struct video *pvp)
 
 /*
  * Fast and lightweight git branch detection:
- * Searches parent directories for .git/HEAD and reads the branch name.
+ * Searches parent directories for .git/HEAD (or a .git file containing
+ * "gitdir:" for worktrees/submodules) and reads the branch name.
  */
 static int
 get_git_branch(const char *dir_path, char *branch, size_t maxlen)
 {
 	char cur_path[PATH_MAX];
 	char head_path[PATH_MAX];
-	char buf[256];
+	char gitfile[PATH_MAX];
+	char buf[PATH_MAX];
 	FILE *fp;
+	size_t dlen;
 
 	if (dir_path == NULL || dir_path[0] == '\0')
 		return 0;
 
 	if (strlcpy(cur_path, dir_path, sizeof(cur_path)) >= sizeof(cur_path))
 		return 0;
+	dlen = strlen(cur_path);
+	while (dlen > 1 && cur_path[dlen - 1] == '/')
+		cur_path[--dlen] = '\0';
 
-	for (int depth = 0; depth < 10; depth++) {
-		snprintf(head_path, sizeof(head_path), "%s/.git/HEAD", cur_path);
+	for (int depth = 0; depth < 16; depth++) {
+		const char *base = strcmp(cur_path, "/") == 0 ? "" : cur_path;
+
+		snprintf(head_path, sizeof(head_path), "%s/.git/HEAD", base);
 		fp = fopen(head_path, "r");
+		if (fp == NULL) {
+			snprintf(gitfile, sizeof(gitfile), "%s/.git", base);
+			fp = fopen(gitfile, "r");
+			if (fp != NULL) {
+				if (fgets(buf, sizeof(buf), fp) != NULL &&
+				    strncmp(buf, "gitdir:", 7) == 0) {
+					char *gd = buf + 7;
+					size_t glen;
+
+					while (*gd == ' ' || *gd == '\t')
+						gd++;
+					glen = strlen(gd);
+					while (glen > 0 && (gd[glen - 1] == '\n' ||
+					    gd[glen - 1] == '\r' || gd[glen - 1] == ' '))
+						gd[--glen] = '\0';
+					fclose(fp);
+					if (gd[0] == '/')
+						snprintf(head_path, sizeof(head_path),
+						    "%s/HEAD", gd);
+					else
+						snprintf(head_path, sizeof(head_path),
+						    "%s/%s/HEAD", base, gd);
+					fp = fopen(head_path, "r");
+				} else {
+					fclose(fp);
+					fp = NULL;
+				}
+			}
+		}
 		if (fp != NULL) {
 			if (fgets(buf, sizeof(buf), fp) != NULL) {
 				fclose(fp);

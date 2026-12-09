@@ -392,9 +392,15 @@ doin(void)
 		ewprintf("Problem with logging");
 #endif
 
+	if (echo_panel_is_active() && funct == git_blame_line) {
+		epresf = TRUE;
+		return (TRUE);
+	}
+
 	if (macrodef && macrocount < MAXMACRO)
 		macro[macrocount++].m_funct = funct;
 
+	echo_panel_restore(TRUE);
 	return (mgwrap(funct, 0, 1));
 }
 

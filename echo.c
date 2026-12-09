@@ -40,6 +40,38 @@ static struct list	*copy_list(struct list *);
 int		epresf = FALSE;		/* stuff in echo line flag */
 
 static int	mb_hscroll = 0;
+static struct mgwin *echo_panel_wp = NULL;
+static int	echo_panel_active = FALSE;
+
+int
+echo_panel_is_active(void)
+{
+	return (echo_panel_active);
+}
+
+void
+echo_panel_restore(int redraw)
+{
+	struct mgwin	*wp;
+
+	if (!echo_panel_active)
+		return;
+	echo_panel_active = FALSE;
+	if (echo_panel_wp != NULL) {
+		for (wp = wheadp; wp != NULL; wp = wp->w_wndp) {
+			if (wp == echo_panel_wp) {
+				if (nrow - 2 - wp->w_toprow >= 1)
+					wp->w_ntrows = nrow - 2 - wp->w_toprow;
+				wp->w_rflag |= WFFULL;
+				break;
+			}
+		}
+		echo_panel_wp = NULL;
+	}
+	sgarbf = TRUE;
+	if (redraw)
+		(void)update(CMODE);
+}
 
 /*
  * Erase the echo line.
@@ -47,6 +79,7 @@ static int	mb_hscroll = 0;
 void
 eerase(void)
 {
+	echo_panel_restore(TRUE);
 	ttcolor(CTEXT);
 	ttmove(nrow - 1, 0);
 	tteeol();
@@ -926,6 +959,7 @@ ewprintf(const char *fmt, ...)
 	if (inmacro)
 		return;
 
+	echo_panel_restore(TRUE);
 	va_start(ap, fmt);
 	ttcolor(CTEXT);
 	ttmove(nrow - 1, 0);
@@ -934,6 +968,175 @@ ewprintf(const char *fmt, ...)
 	tteeol();
 	ttflush();
 	epresf = TRUE;
+}
+
+void
+ewputsegs(const struct echo_seg *segs, size_t nsegs)
+{
+	size_t	 i;
+
+	if (inmacro)
+		return;
+
+	echo_panel_restore(TRUE);
+	ttmove(nrow - 1, 0);
+	for (i = 0; i < nsegs; i++) {
+		if (segs[i].text == NULL || segs[i].text[0] == '\0')
+			continue;
+		ttcolor(segs[i].color);
+		eputs(segs[i].text);
+	}
+	ttcolor(CTEXT);
+	tteeol();
+	ttflush();
+	epresf = TRUE;
+}
+
+static struct mgwin *
+echo_bottom_window(void)
+{
+	struct mgwin	*wp, *best = NULL;
+
+	for (wp = wheadp; wp != NULL; wp = wp->w_wndp)
+		if (best == NULL || wp->w_toprow + wp->w_ntrows >=
+		    best->w_toprow + best->w_ntrows)
+			best = wp;
+	return (best);
+}
+
+static int
+segs_wrap_pass(const struct echo_seg *segs, size_t nsegs,
+    int max_col, int draw, int top_row, int max_rows)
+{
+	size_t	 i;
+	int	 row = 0, col = 0, k;
+
+	if (max_col < 1)
+		return (1);
+	if (draw)
+		ttmove(top_row, 0);
+
+	for (i = 0; i < nsegs; i++) {
+		const char *p = segs[i].text;
+
+		if (p == NULL || *p == '\0')
+			continue;
+		while (*p != '\0') {
+			unsigned char	 c = (unsigned char)*p;
+			int		 len = 1, w = 1, kind = 0;
+
+			if (c == '\n') {
+				if (draw) {
+					ttcolor(CTEXT);
+					tteeol();
+				}
+				row++;
+				col = 0;
+				p++;
+				if (draw && row >= max_rows)
+					return (max_rows);
+				if (draw)
+					ttmove(top_row + row, 0);
+				continue;
+			}
+			if (c < 0x80) {
+				if (ISCTRL(c)) {
+					kind = 1;
+					w = 2;
+				}
+			} else {
+				w = utf8_width(p, UTF8_MAX_BYTES, &len);
+				if (w < 0) {
+					kind = -1;
+					w = 1;
+					len = 1;
+				}
+			}
+
+			if (col > 0 && col + w > max_col) {
+				if (draw) {
+					ttcolor(CTEXT);
+					tteeol();
+				}
+				row++;
+				col = 0;
+				if (draw && row >= max_rows)
+					return (max_rows);
+				if (draw)
+					ttmove(top_row + row, 0);
+			}
+
+			if (draw && row < max_rows) {
+				ttcolor(segs[i].color);
+				if (kind > 0) {
+					ttputc('^');
+					ttputc(CCHR(c));
+				} else if (kind < 0) {
+					ttputc('?');
+				} else {
+					for (k = 0; k < len; k++)
+						ttputc(p[k]);
+				}
+			}
+			col += w;
+			p += len;
+		}
+	}
+
+	if (draw) {
+		if (row < max_rows) {
+			ttcolor(CTEXT);
+			tteeol();
+		}
+		for (k = row + 1; k < max_rows; k++) {
+			ttmove(top_row + k, 0);
+			tteeol();
+		}
+	}
+	return (row + 1);
+}
+
+int
+ewputsegs_panel(const struct echo_seg *segs, size_t nsegs)
+{
+	struct mgwin	*bwp;
+	int		 need_rows, v, max_borrow, max_col;
+
+	echo_panel_restore(TRUE);
+	max_col = ncol - 2;
+	need_rows = segs_wrap_pass(segs, nsegs, max_col, FALSE, 0, 0);
+	if (need_rows <= 1 || inmacro) {
+		ewputsegs(segs, nsegs);
+		return (TRUE);
+	}
+
+	bwp = echo_bottom_window();
+	if (bwp == NULL) {
+		ewputsegs(segs, nsegs);
+		return (TRUE);
+	}
+	max_borrow = bwp->w_ntrows - 1;
+	if (max_borrow > nrow - 2)
+		max_borrow = nrow - 2;
+	if (max_borrow < 1) {
+		ewputsegs(segs, nsegs);
+		return (TRUE);
+	}
+
+	v = (need_rows - 1 <= max_borrow) ? (need_rows - 1) : max_borrow;
+	bwp->w_ntrows -= v;
+	bwp->w_rflag |= WFFULL;
+	(void)update(CMODE);
+
+	(void)segs_wrap_pass(segs, nsegs, max_col, TRUE,
+	    nrow - 1 - v, v + 1);
+	ttcolor(CTEXT);
+	ttflush();
+
+	echo_panel_wp = bwp;
+	echo_panel_active = TRUE;
+	epresf = TRUE;
+	return (TRUE);
 }
 
 /*
@@ -1051,15 +1254,37 @@ eputl(long l, int r)
 }
 
 /*
- * Put string.
+ * Put string, advancing ttcol by UTF-8 display width without splitting
+ * multi-byte characters at the echo-line boundary.
  */
 static void
 eputs(const char *s)
 {
-	int	 c;
+	int	 len, w, k;
 
-	while ((c = *s++) != '\0')
-		eputc(c);
+	while (*s != '\0') {
+		unsigned char c = (unsigned char)*s;
+
+		if (c < 0x80) {
+			eputc(*s++);
+			continue;
+		}
+		w = utf8_width(s, UTF8_MAX_BYTES, &len);
+		if (w < 0) {
+			if (ttcol + 2 >= ncol)
+				break;
+			ttputc('?');
+			++ttcol;
+			++s;
+			continue;
+		}
+		if (ttcol + w + 1 >= ncol)
+			break;
+		for (k = 0; k < len; k++)
+			ttputc(s[k]);
+		ttcol += w;
+		s += len;
+	}
 }
 
 /*
@@ -1069,11 +1294,15 @@ eputs(const char *s)
 static void
 eputc(char c)
 {
+	if (ISCTRL(c)) {
+		if (ttcol + 3 >= ncol)
+			return;
+		ttputc('^');
+		ttputc(CCHR(c));
+		ttcol += 2;
+		return;
+	}
 	if (ttcol + 2 < ncol) {
-		if (ISCTRL(c)) {
-			eputc('^');
-			c = CCHR(c);
-		}
 		ttputc(c);
 		++ttcol;
 	}

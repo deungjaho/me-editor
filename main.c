@@ -311,6 +311,7 @@ notnum:
 		if (epresf == TRUE)
 			epresf = KCLEAR;
 		if (winch_flag) {
+			echo_panel_restore(FALSE);
 			do_redraw(0, 0, TRUE);
 			winch_flag = 0;
 		}

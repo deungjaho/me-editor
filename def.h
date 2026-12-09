@@ -493,11 +493,20 @@ int		 linenotoggle(int, int);
 int		 colnotoggle(int, int);
 
 /* echo.c X */
+struct echo_seg {
+	int		 color;
+	const char	*text;
+};
+
 void		 eerase(void);
 int		 eyorn(const char *);
 int		 eynorr(const char *);
 int		 eyesno(const char *);
 void		 ewprintf(const char *fmt, ...);
+void		 ewputsegs(const struct echo_seg *, size_t);
+int		 ewputsegs_panel(const struct echo_seg *, size_t);
+int		 echo_panel_is_active(void);
+void		 echo_panel_restore(int);
 char		*eread(const char *, char *, size_t, int, ...)
 				__attribute__((__format__ (printf, 1, 5)));
 int		 getxtra(struct list *, struct list *, int, int);
@@ -767,6 +776,9 @@ int		 cc_lfindent(int, int);
 int		 next_error(int, int);
 int		 globalwdtoggle(int, int);
 int		 global_search(int, int);
+int		 dir_search(int, int);
+int		 global_find_file(int, int);
+int		 dir_find_file(int, int);
 int		 compile(int, int);
 
 /* git.c */

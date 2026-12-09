@@ -25,15 +25,26 @@
 int	 globalwd = FALSE;
 struct smatch;
 static int	 compile_goto_error(int, int);
+static int	 resolve_current_dir(char *, size_t);
 static int	 find_project_root(char *, size_t);
+static int	 search_in_dir(const char *, const char *);
+static int	 find_files_in_dir(const char *, const char *);
 static int	 shellquote(char *, size_t, const char *);
+static int	 collect_from_cmd(const char *, const char *,
+    int (*)(char *, struct smatch *, void *), void *, struct smatch **);
 static int	 collect_matches(const char *, const char *,
     struct smatch **);
+static int	 collect_files(const char *, const char *,
+    struct smatch **);
+static int	 pat_ranges(const char *, const char *, int (*)[2], int);
 static int	 match_menu(struct smatch *, int, const char *,
-    const char *);
+    const char *, int);
 static void	 preview_show(const char *, struct smatch *,
     const char *);
 int		 global_search(int, int);
+int		 dir_search(int, int);
+int		 global_find_file(int, int);
+int		 dir_find_file(int, int);
 int		 next_error(int, int);
 static int	 grep(int, int);
 static int	 gid(int, int);
@@ -79,6 +90,9 @@ grep_init(void)
 	funmap_add(next_error, "next-error", 0);
 	funmap_add(grep, "grep", 1);
 	funmap_add(global_search, "global-search", 1);
+	funmap_add(dir_search, "dir-search", 1);
+	funmap_add(global_find_file, "global-find-file", 1);
+	funmap_add(dir_find_file, "dir-find-file", 1);
 	funmap_add(compile, "compile", 0);
 	funmap_add(gid, "gid", 1);
 	maps_add((KEYMAP *)&compilemap, "compile");
@@ -199,24 +213,21 @@ gid(int f, int n)
  * buffer's working directory when there is none.  Matches are presented
  * as a selectable list above the echo area, consult-ripgrep style.
  */
-int
-global_search(int f, int n)
+static int
+search_in_dir(const char *prompt, const char *dir)
 {
 	char	 patbuf[NPAT], *bufp;
-	char	 dir[NFILEN], qpat[NPAT * 4 + 8];
+	char	 qpat[NPAT * 4 + 8];
 	char	 cmd[NFILEN];
 	const char *gflags = "-rIn";
 	struct smatch	*ms;
 	int	 i, len, nm;
 
 	patbuf[0] = '\0';
-	if ((bufp = eread("Search in project: ", patbuf, sizeof(patbuf),
-	    EFNEW | EFCR)) == NULL)
+	if ((bufp = eread("%s", patbuf, sizeof(patbuf),
+	    EFNEW | EFCR, prompt)) == NULL)
 		return (ABORT);
 	else if (bufp[0] == '\0')
-		return (FALSE);
-
-	if (find_project_root(dir, sizeof(dir)) != TRUE)
 		return (FALSE);
 
 	/* grep has no smart-case; keep the editor's search semantics */
@@ -241,7 +252,74 @@ global_search(int f, int n)
 		ewprintf("No matches for '%s'", bufp);
 		return (TRUE);
 	}
-	return (match_menu(ms, nm, dir, bufp));
+	return (match_menu(ms, nm, dir, bufp, FALSE));
+}
+
+static int
+find_files_in_dir(const char *prompt, const char *dir)
+{
+	char		 patbuf[NPAT], *bufp;
+	struct smatch	*ms;
+	int		 nm;
+
+	patbuf[0] = '\0';
+	if ((bufp = eread("%s", patbuf, sizeof(patbuf),
+	    EFNEW | EFCR | EFNUL, prompt)) == NULL)
+		return (ABORT);
+
+	nm = collect_files(dir, bufp, &ms);
+	if (nm <= 0) {
+		if (bufp[0] == '\0')
+			ewprintf("No files found");
+		else
+			ewprintf("No files matching '%s'", bufp);
+		return (TRUE);
+	}
+	return (match_menu(ms, nm, dir, bufp, TRUE));
+}
+
+int
+global_search(int f, int n)
+{
+	char	 dir[NFILEN];
+
+	if (find_project_root(dir, sizeof(dir)) != TRUE)
+		return (FALSE);
+	return (search_in_dir("Search in project: ", dir));
+}
+
+/*
+ * Search in the current buffer's directory (the directory shown in dired,
+ * or the directory containing the visited file).
+ */
+int
+dir_search(int f, int n)
+{
+	char	 dir[NFILEN];
+
+	if (resolve_current_dir(dir, sizeof(dir)) != TRUE)
+		return (FALSE);
+	return (search_in_dir("Search in directory: ", dir));
+}
+
+int
+global_find_file(int f, int n)
+{
+	char	 dir[NFILEN];
+
+	if (find_project_root(dir, sizeof(dir)) != TRUE)
+		return (FALSE);
+	return (find_files_in_dir("Find file in project: ", dir));
+}
+
+int
+dir_find_file(int f, int n)
+{
+	char	 dir[NFILEN];
+
+	if (resolve_current_dir(dir, sizeof(dir)) != TRUE)
+		return (FALSE);
+	return (find_files_in_dir("Find file in directory: ", dir));
 }
 
 /*
@@ -268,16 +346,54 @@ smatch_cmp(const void *a, const void *b)
 	return (c != 0 ? c : x->lineno - y->lineno);
 }
 
-/* Run cmd in dir; parse its "file:line:text" output into *out. */
 static int
-collect_matches(const char *dir, const char *cmd, struct smatch **out)
+parse_grep_line(char *buf, struct smatch *m, void *ctx)
+{
+	char	*p1, *p2;
+
+	if ((p1 = strchr(buf, ':')) == NULL)
+		return (FALSE);
+	*p1++ = '\0';
+	if ((p2 = strchr(p1, ':')) == NULL)
+		return (FALSE);
+	*p2++ = '\0';
+	(void)strlcpy(m->file,
+	    buf[0] == '.' && buf[1] == '/' ? buf + 2 : buf,
+	    sizeof(m->file));
+	m->lineno = atoi(p1);
+	m->text = strdup(p2);
+	return (m->text != NULL ? TRUE : -1);
+}
+
+static int
+parse_file_line(char *buf, struct smatch *m, void *ctx)
+{
+	const char	*pat = ctx;
+	const char	*rel = buf[0] == '.' && buf[1] == '/' ? buf + 2 : buf;
+	int		 ranges[1][2];
+
+	if (rel[0] == '\0')
+		return (FALSE);
+	if (pat[0] != '\0' && pat_ranges(rel, pat, ranges, 1) <= 0)
+		return (FALSE);
+	(void)strlcpy(m->file, rel, sizeof(m->file));
+	m->lineno = 0;
+	m->text = NULL;
+	return (TRUE);
+}
+
+/* Run cmd in dir; parse stdout lines into sorted *out via parse_line. */
+static int
+collect_from_cmd(const char *dir, const char *cmd,
+    int (*parse_line)(char *, struct smatch *, void *), void *ctx,
+    struct smatch **out)
 {
 	struct smatch	*m = NULL;
 	FILE	*fp;
-	char	*buf = NULL, *p1, *p2;
+	char	*buf = NULL;
 	size_t	 sz = 0;
 	ssize_t	 len;
-	int	 nm = 0, cap = 0, ret = -1;
+	int	 nm = 0, cap = 0, ret = -1, pr;
 	char	 cwd[NFILEN], qcmd[NFILEN];
 
 	if (getcwd(cwd, sizeof(cwd)) == NULL)
@@ -288,32 +404,30 @@ collect_matches(const char *dir, const char *cmd, struct smatch **out)
 	if (chdir(dir) == -1 || (fp = popen(qcmd, "r")) == NULL)
 		return (-1);
 	while ((len = getline(&buf, &sz, fp)) != -1) {
+		struct smatch	item;
+
 		if (buf[len - 1] == '\n')
 			buf[len - 1] = '\0';
-		if ((p1 = strchr(buf, ':')) == NULL)
+		pr = parse_line(buf, &item, ctx);
+		if (pr < 0)
+			goto out;
+		if (pr == FALSE)
 			continue;
-		*p1++ = '\0';
-		if ((p2 = strchr(p1, ':')) == NULL)
+		if (nm == SMATCH_MAX) {
+			free(item.text);
 			continue;
-		*p2++ = '\0';
-		if (nm < SMATCH_MAX && nm == cap) {
+		}
+		if (nm == cap) {
 			struct smatch *m2;
 
 			cap = cap ? cap * 2 : 64;
-			if ((m2 = realloc(m, cap * sizeof(*m))) == NULL)
+			if ((m2 = realloc(m, cap * sizeof(*m))) == NULL) {
+				free(item.text);
 				goto out;
+			}
 			m = m2;
 		}
-		if (nm == SMATCH_MAX)
-			continue;
-		(void)strlcpy(m[nm].file,
-		    buf[0] == '.' && buf[1] == '/' ? buf + 2 : buf,
-		    sizeof(m[nm].file));
-		m[nm].lineno = atoi(p1);
-		m[nm].text = strdup(p2);
-		if (m[nm].text == NULL)
-			goto out;
-		nm++;
+		m[nm++] = item;
 	}
 	if (nm > 1)
 		qsort(m, nm, sizeof(*m), smatch_cmp);
@@ -330,6 +444,24 @@ out:
 	}
 	*out = m;
 	return (ret);
+}
+
+static int
+collect_matches(const char *dir, const char *cmd, struct smatch **out)
+{
+	return (collect_from_cmd(dir, cmd, parse_grep_line, NULL, out));
+}
+
+static int
+collect_files(const char *dir, const char *pat, struct smatch **out)
+{
+	static const char *const find_cmd =
+	    "if command -v rg >/dev/null 2>&1; then"
+	    " rg --files .;"
+	    " else find . -type f -not -path '*/.git/*'; fi";
+
+	return (collect_from_cmd(dir, find_cmd, parse_file_line,
+	    (void *)pat, out));
 }
 
 /* Byte ranges of pattern occurrences in s, smart-case like the search. */
@@ -383,20 +515,35 @@ menu_puts(const char *s, int n, int *cols)
 	}
 }
 
+static void
+menu_draw_highlighted(const char *s, const char *pat, int base_color,
+    int *cols)
+{
+	int	 ranges[SHIT_MAX][2];
+	int	 k, nr, pos = 0;
+
+	nr = pat_ranges(s, pat, ranges, SHIT_MAX);
+	for (k = 0; k < nr; k++) {
+		ttcolor(base_color);
+		menu_puts(s + pos, ranges[k][0] - pos, cols);
+		ttcolor(SCOLOR_CONTROL);
+		menu_puts(s + ranges[k][0], ranges[k][1] - ranges[k][0],
+		    cols);
+		pos = ranges[k][1];
+	}
+	ttcolor(base_color);
+	menu_puts(s + pos, strlen(s + pos), cols);
+}
+
 /* One candidate row: "> N: text" when selected, hits in rose. */
 static void
 menu_draw_match(struct smatch *ms, const char *pat, int sel)
 {
-	int	 ranges[SHIT_MAX][2];
-	int	 k, nr, pos, cols = 0;
+	int	 cols = 0;
 	char	 numbuf[24];
 	const char *t;
 
-	nr = pat_ranges(ms->text, pat, ranges, SHIT_MAX);
-	if (sel)
-		ttcolor(SCOLOR_CONTROL);
-	else
-		ttcolor(SCOLOR_DEFAULT);
+	ttcolor(sel ? SCOLOR_CONTROL : SCOLOR_DEFAULT);
 	ttputc(sel ? '>' : ' ');
 	cols++;
 	snprintf(numbuf, sizeof(numbuf), " %d", ms->lineno);
@@ -405,17 +552,22 @@ menu_draw_match(struct smatch *ms, const char *pat, int sel)
 		ttputc(*t);
 	ttcolor(SCOLOR_DEFAULT);
 	menu_puts(": ", 2, &cols);
-	pos = 0;
-	for (k = 0; k < nr; k++) {
-		ttcolor(SCOLOR_DEFAULT);
-		menu_puts(ms->text + pos, ranges[k][0] - pos, &cols);
-		ttcolor(SCOLOR_CONTROL);
-		menu_puts(ms->text + ranges[k][0],
-		    ranges[k][1] - ranges[k][0], &cols);
-		pos = ranges[k][1];
-	}
-	ttcolor(SCOLOR_DEFAULT);
-	menu_puts(ms->text + pos, strlen(ms->text + pos), &cols);
+	menu_draw_highlighted(ms->text, pat, SCOLOR_DEFAULT, &cols);
+	tteeol();
+}
+
+/* One file candidate row: "> path/to/file" with matches in rose. */
+static void
+menu_draw_file(struct smatch *ms, const char *pat, int sel)
+{
+	int	 cols = 0;
+
+	ttcolor(sel ? SCOLOR_CONTROL : SCOLOR_DEFAULT);
+	ttputc(sel ? '>' : ' ');
+	cols++;
+	menu_puts(" ", 1, &cols);
+	menu_draw_highlighted(ms->file, pat,
+	    sel ? SCOLOR_STRING : SCOLOR_COMMENT, &cols);
 	tteeol();
 }
 
@@ -453,7 +605,7 @@ menu_cursor(void)
 /* Redraw the visible slice of the candidate list. */
 static void
 menu_draw(struct smatch *ms, int nm, int *mrow, int sel, int *offp, int v,
-    const char *pat)
+    const char *pat, int files_only)
 {
 	int	 top = nrow - 1 - v, off = *offp;
 	int	 i, r = 0, drawn = 0, cols;
@@ -464,7 +616,8 @@ menu_draw(struct smatch *ms, int nm, int *mrow, int sel, int *offp, int v,
 		off = mrow[sel] - v + 1;
 	*offp = off;
 	for (i = 0; i < nm && drawn < v; i++) {
-		if (i == 0 || strcmp(ms[i].file, ms[i - 1].file) != 0) {
+		if (!files_only &&
+		    (i == 0 || strcmp(ms[i].file, ms[i - 1].file) != 0)) {
 			if (r >= off) {
 				ttmove(top + drawn, 0);
 				ttcolor(SCOLOR_COMMENT);
@@ -478,7 +631,10 @@ menu_draw(struct smatch *ms, int nm, int *mrow, int sel, int *offp, int v,
 		}
 		if (r >= off) {
 			ttmove(top + drawn, 0);
-			menu_draw_match(&ms[i], pat, i == sel);
+			if (files_only)
+				menu_draw_file(&ms[i], pat, i == sel);
+			else
+				menu_draw_match(&ms[i], pat, i == sel);
 			drawn++;
 		}
 		r++;
@@ -511,7 +667,8 @@ bottom_window(void)
  * C-n/C-p/arrows move, RET visits the match, C-g/q/ESC cancels.
  */
 static int
-match_menu(struct smatch *ms, int nm, const char *dir, const char *pat)
+match_menu(struct smatch *ms, int nm, const char *dir, const char *pat,
+    int files_only)
 {
 	struct mgwin	*bwp;
 	struct buffer	*bp, *pold;
@@ -529,7 +686,8 @@ match_menu(struct smatch *ms, int nm, const char *dir, const char *pat)
 		return (FALSE);
 	}
 	for (i = 0; i < nm; i++) {
-		if (i == 0 || strcmp(ms[i].file, ms[i - 1].file) != 0)
+		if (!files_only &&
+		    (i == 0 || strcmp(ms[i].file, ms[i - 1].file) != 0))
 			r++;
 		mrow[i] = r++;
 	}
@@ -554,7 +712,7 @@ match_menu(struct smatch *ms, int nm, const char *dir, const char *pat)
 			bwp->w_rflag |= WFFULL;
 			(void)update(CMODE);
 			eerase();
-			menu_draw(ms, nm, mrow, sel, &off, v, pat);
+			menu_draw(ms, nm, mrow, sel, &off, v, pat, files_only);
 			lastsel = sel;
 		}
 		c = getkey(FALSE);
@@ -636,6 +794,28 @@ done:
 	return (TRUE);
 }
 
+static int
+resolve_current_dir(char *dir, size_t dlen)
+{
+	char	resolved[PATH_MAX];
+
+	if (curbp != NULL && curbp->b_cwd[0] != '\0') {
+		if (strlcpy(dir, curbp->b_cwd, dlen) >= dlen)
+			return (FALSE);
+	} else if (getbufcwd(dir, dlen) != TRUE || dir[0] == '\0')
+		return (FALSE);
+
+	/* canonicalize so inherited './' segments don't leak into results */
+	if (realpath(dir, resolved) != NULL) {
+		if (strlcpy(dir, resolved, dlen) >= dlen)
+			return (FALSE);
+	}
+	if (dir[strlen(dir) - 1] != '/' &&
+	    strlcat(dir, "/", dlen) >= dlen)
+		return (FALSE);
+	return (TRUE);
+}
+
 /*
  * Ascend from the buffer's working directory to the nearest ancestor
  * containing a .git entry; fall back to the buffer's directory itself.
@@ -644,20 +824,12 @@ done:
 static int
 find_project_root(char *dir, size_t dlen)
 {
-	char	 cwd[NFILEN], probe[NFILEN], resolved[PATH_MAX];
+	char	 cwd[NFILEN], probe[NFILEN];
 	char	*p;
 	struct stat sb;
 
-	if (getbufcwd(dir, dlen) != TRUE || dir[0] == '\0')
+	if (resolve_current_dir(dir, dlen) != TRUE)
 		return (FALSE);
-	/* canonicalize so inherited './' segments don't leak into results */
-	if (realpath(dir, resolved) != NULL) {
-		if (strlcpy(dir, resolved, dlen) >= dlen)
-			return (FALSE);
-		if (dir[strlen(dir) - 1] != '/' &&
-		    strlcat(dir, "/", dlen) >= dlen)
-			return (FALSE);
-	}
 	(void)strlcpy(cwd, dir, sizeof(cwd));
 	for (;;) {
 		if (strlcpy(probe, dir, sizeof(probe)) >= sizeof(probe) ||
@@ -921,7 +1093,8 @@ preview_show(const char *dir, struct smatch *m, const char *pat)
 		lp = lforw(lp);
 	curwp->w_dotp = lp;
 	curwp->w_doto = 0;
-	if (pat_ranges(m->text, pat, ranges, SHIT_MAX) > 0)
+	if (m->text != NULL &&
+	    pat_ranges(m->text, pat, ranges, SHIT_MAX) > 0)
 		curwp->w_doto = ranges[0][0];
 	curwp->w_dotline = i;
 	curwp->w_linep = lp;
@@ -929,7 +1102,7 @@ preview_show(const char *dir, struct smatch *m, const char *pat)
 	curwp->w_wrapline = NULL;
 	curwp->w_frame = 0;		/* center the match */
 	curwp->w_rflag |= WFFRAME | WFFULL;
-	menu_hitline = lp;
+	menu_hitline = (m->lineno > 0) ? lp : NULL;
 }
 
 /*

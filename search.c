@@ -365,6 +365,16 @@ isearch(int dir)
 			goto addchar;
 		default:
 			if (ISCTRL(c)) {
+				if (dir == SRCH_FORW && pptr <= 0) {
+					switch (c) {
+					case CCHR('D'):
+						return (dir_search(FFRAND, 0));
+					case CCHR('F'):
+						return (dir_find_file(FFRAND, 0));
+					case CCHR('P'):
+						return (global_find_file(FFRAND, 0));
+					}
+				}
 				ungetkey(c);
 				if (automark) {
 					curwp->w_markp = clp;

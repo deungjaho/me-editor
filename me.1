@@ -198,6 +198,12 @@ quoted-insert
 isearch-backward
 .It C-s
 isearch-forward
+.It C-s C-d
+dir-search (at an empty isearch prompt)
+.It C-s C-f
+dir-find-file (at an empty isearch prompt)
+.It C-s C-p
+global-find-file (at an empty isearch prompt)
 .It C-s C-s
 global-search (at an empty isearch prompt)
 .It C-t
@@ -555,8 +561,24 @@ Display the name of the function currently bound to the key.
 View the differences between buffer and its associated file.
 .It Ic digit-argument
 Process a numerical argument for keyboard-invoked functions.
+.It Ic dir-find-file
+Prompt for a filename substring and list matching files under the
+current buffer's directory (the directory displayed in dired, or the
+directory containing the current file), using the candidate picker.
+An empty pattern lists all files in that directory.
+Typing
+.Ic C-s C-f
+at an empty incremental-search prompt also runs this command.
 .It Ic dired-jump
 Open a dired buffer containing the current buffer's directory location.
+.It Ic dir-search
+Prompt for a pattern and search for it in all files under the current
+buffer's directory (the directory displayed in dired, or the directory
+containing the current file), using the same candidate picker as
+.Ic global-search .
+Typing
+.Ic C-s C-d
+at an empty incremental-search prompt also runs this command.
 .It Ic downcase-region
 Set all characters in the region to lower case.
 .It Ic downcase-word
@@ -640,10 +662,20 @@ Paragraphs are delimited by <NL><NL> or <NL><TAB> or <NL><SPACE>.
 .It Ic forward-word
 Move the cursor forward by the specified number of words.
 .It Ic git-blame-line
-Display the author, commit, date, and commit summary for the current line
-in the echo area.
+Display the author, commit, date, commit summary, and line ownership
+summary for the current line, borrowing rows above the echo area when
+needed.
+When history is available, it shows the commit count and whether the
+second-to-last and earliest authors match the latest author.
 The current buffer contents are annotated, so unsaved or newly inserted
 lines are reported as uncommitted.
+.It Ic global-find-file
+Prompt for a filename substring and list matching files under the
+project root, using the candidate picker.
+An empty pattern lists all project files.
+Typing
+.Ic C-s C-p
+at an empty incremental-search prompt also runs this command.
 .It Ic global-search
 Prompt for a pattern and search for it in all files under the project
 root: the nearest ancestor directory containing a
